@@ -90,6 +90,9 @@ class PackActivity : Activity() {
                 d.start()
             }
         } catch (e: Exception) {
+            iv.setImageDrawable(null)
+            box.addView(label("!", 20f, Pal.ink, true), FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
         box.addView(iv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         if (s.hasAudio) {
@@ -143,6 +146,14 @@ class PackActivity : Activity() {
             i.putExtra("pack", packId)
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             startActivity(i)
+        }
+        if (requestCode == 200 && resultCode != RESULT_OK) {
+            val why = data?.getStringExtra("validation_error")
+            AlertDialog.Builder(this)
+                .setTitle("WhatsApp rechazó el pack")
+                .setMessage(if (why.isNullOrBlank()) "WhatsApp no dio un motivo." else why)
+                .setPositiveButton("Entendido", null)
+                .show()
         }
     }
 

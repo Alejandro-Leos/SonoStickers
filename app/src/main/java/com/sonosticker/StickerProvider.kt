@@ -75,7 +75,7 @@ class StickerProvider : ContentProvider() {
         val f = File(dir, segs[segs.size - 1])
         if (!f.canonicalPath.startsWith(dir.canonicalPath + File.separator) || !f.exists()) return null
         val pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
-        return AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+        return AssetFileDescriptor(pfd, 0, f.length())
     }
 
     override fun getType(uri: Uri): String? = when (matcher.match(uri)) {

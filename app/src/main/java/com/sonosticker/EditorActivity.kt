@@ -12,7 +12,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputFilter
+import android.view.Gravity
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -93,10 +95,13 @@ class EditorActivity : Activity() {
             addView(label("Nuevo sticker", 24f, bold = true))
 
             val v = VideoView(this@EditorActivity)
-            v.setBackgroundColor(Pal.soft)
+            val box = FrameLayout(this@EditorActivity)
+            box.background = flat(Pal.soft)
             val vlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(300))
             vlp.topMargin = dp(14)
-            v.layoutParams = vlp
+            box.layoutParams = vlp
+            box.addView(v, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
             v.setVideoURI(u)
             v.setOnPreparedListener { mp ->
                 mp.isLooping = false
@@ -104,7 +109,7 @@ class EditorActivity : Activity() {
                 v.start()
             }
             vv = v
-            addView(v)
+            addView(box)
 
             val info = label("", 13f, Pal.muted)
             val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -233,6 +238,7 @@ class EditorActivity : Activity() {
                     anim = d
                 }
             } catch (ex: Exception) {
+                Toast.makeText(this@EditorActivity, "No se puede mostrar el sticker: ${ex.message}", Toast.LENGTH_LONG).show()
             }
             addView(iv)
             addView(label("${m.kb} KB · ${if (m.opus != null) "con sonido" else "sin sonido"}", 13f, Pal.muted))

@@ -95,24 +95,40 @@ object Maker {
             val px = IntArray(S * S)
             val bb = ByteBuffer.allocate(FRAME_BYTES)
             var tray: Bitmap? = null
+            var good = 0
 
             FileOutputStream(raw).use { fos ->
                 for (i in 0 until total) {
                     say("Extrayendo fotogramas ${i + 1}/$total…")
                     val tUs = startMs * 1000 + i * 1_000_000L / BASE_FPS
-                    val fr = r.getScaledFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST, sw, sh)
-                    canvasBmp.eraseColor(Color.TRANSPARENT)
+                    var fr: Bitmap? = try {
+                        r.getScaledFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST, sw, sh)
+                    } catch (e: Exception) { null }
+                    if (fr == null) {
+                        val big = try { r.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST) } catch (e: Exception) { null }
+                        if (big != null) {
+                            fr = Bitmap.createScaledBitmap(big, sw, sh, true)
+                            if (fr !== big) big.recycle()
+                        }
+                    }
                     if (fr != null) {
+                        good++
+                        canvasBmp.eraseColor(Color.TRANSPARENT)
                         c.drawBitmap(fr, (S - fr.width) / 2f, (S - fr.height) / 2f, null)
                         fr.recycle()
+                        canvasBmp.getPixels(px, 0, S, 0, 0, S, S)
+                    } else if (good == 0) {
+                        canvasBmp.eraseColor(Color.TRANSPARENT)
+                        canvasBmp.getPixels(px, 0, S, 0, 0, S, S)
                     }
-                    canvasBmp.getPixels(px, 0, S, 0, 0, S, S)
+                    // si un fotograma falla, se repite el anterior (px conserva el último bueno)
                     bb.clear()
                     bb.asIntBuffer().put(px)
                     fos.write(bb.array())
-                    if (i == 0) tray = Bitmap.createScaledBitmap(canvasBmp, 96, 96, true)
+                    if (tray == null && good > 0) tray = Bitmap.createScaledBitmap(canvasBmp, 96, 96, true)
                 }
             }
+            if (good == 0) throw IllegalStateException("No pude leer imagen de ese video. Prueba con otro video (MP4).")
             return Pair(total, tray!!)
         } finally {
             r.release()
