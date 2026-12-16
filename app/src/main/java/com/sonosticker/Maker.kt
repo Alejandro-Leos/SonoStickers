@@ -1,0 +1,121 @@
+package com.sonosticker
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import kotlin.math.roundToInt
+
+/** Convierte un tramo de video en sticker WebP animado (512x512, <= 500 KB) y, si se pide, su audio Opus. */
+object Maker {
+    const val S = 512
+    private const val BASE_FPS = 15
+    private const val FRAME_BYTES = S * S * 4
+    // (cada cuántos fotogramas se toma uno, calidad). Si pesa de más, baja FPS y calidad.
+    private val attempts = listOf(1 to 70, 1 to 50, 1 to 35, 2 to 45, 2 to 30, 2 to 20, 3 to 30)
+
+    fun make(
+        ctx: Context, uri: Uri, startMs: Long, endMs: Long,
+        withAudio: Boolean, cover: Boolean, say: (String) -> Unit
+    ): Made {
+        val out = File(ctx.cacheDir, "made")
+        out.deleteRecursively()
+        out.mkdirs()
+        val raw = File(out, "frames.raw")
+        say("Leyendo video…")
+        val extracted = extractFrames(ctx, uri, startMs, endMs, cover, raw, say)
+        val count = extracted.first
+        val tray = extracted.second
+        try {
+            val webp = File(out, "sticker.webp")
+            val bmp = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888)
+            val buf = ByteArray(FRAME_BYTES)
+            val px = IntArray(S * S)
+            var done = false
+            for ((i, a) in attempts.withIndex()) {
+                val step = a.first
+                val q = a.second
+                say("Comprimiendo (${i + 1}/${attempts.size})…")
+                val frames = ArrayList<ByteArray>()
+                RandomAccessFile(raw, "r").use { f ->
+                    var n = 0
+                    while (n < count) {
+                        f.seek(n.toLong() * FRAME_BYTES)
+                        f.readFully(buf)
+                        ByteBuffer.wrap(buf).asIntBuffer().get(px)
+                        bmp.setPixels(px, 0, S, 0, 0, S, S)
+                        frames.add(Webp.encodeFrame(bmp, q))
+                        n += step
+                    }
+                }
+                Webp.mux(frames, S, S, 1000 * step / BASE_FPS, webp)
+                if (webp.length() <= 500 * 1024) { done = true; break }
+            }
+            if (!done) throw IllegalStateException("Supera 500 KB. Elige un tramo más corto.")
+
+            var opus: File? = null
+            if (withAudio) {
+                say("Procesando audio…")
+                opus = File(out, "sound.opus")
+                Audio.encode(ctx, uri, startMs * 1000, endMs * 1000, opus)
+            }
+            return Made(webp, opus, tray, ((webp.length() + 1023) / 1024).toInt())
+        } finally {
+            raw.delete()
+        }
+    }
+
+    private fun extractFrames(
+        ctx: Context, uri: Uri, startMs: Long, endMs: Long, cover: Boolean,
+        raw: File, say: (String) -> Unit
+    ): Pair<Int, Bitmap> {
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(ctx, uri)
+            val vw = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toInt()
+                ?: throw IllegalStateException("No pude leer el video.")
+            val vh = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toInt()
+                ?: throw IllegalStateException("No pude leer el video.")
+            val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toInt() ?: 0
+            val w = if (rot == 90 || rot == 270) vh else vw
+            val h = if (rot == 90 || rot == 270) vw else vh
+            val k = if (cover) S.toFloat() / minOf(w, h) else S.toFloat() / maxOf(w, h)
+            val sw = maxOf(2, (w * k).roundToInt())
+            val sh = maxOf(2, (h * k).roundToInt())
+            val total = ((endMs - startMs) * BASE_FPS / 1000).toInt().coerceAtLeast(2)
+
+            val canvasBmp = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888)
+            val c = Canvas(canvasBmp)
+            val px = IntArray(S * S)
+            val bb = ByteBuffer.allocate(FRAME_BYTES)
+            var tray: Bitmap? = null
+
+            FileOutputStream(raw).use { fos ->
+                for (i in 0 until total) {
+                    say("Extrayendo fotogramas ${i + 1}/$total…")
+                    val tUs = startMs * 1000 + i * 1_000_000L / BASE_FPS
+                    val fr = r.getScaledFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST, sw, sh)
+                    canvasBmp.eraseColor(Color.TRANSPARENT)
+                    if (fr != null) {
+                        c.drawBitmap(fr, (S - fr.width) / 2f, (S - fr.height) / 2f, null)
+                        fr.recycle()
+                    }
+                    canvasBmp.getPixels(px, 0, S, 0, 0, S, S)
+                    bb.clear()
+                    bb.asIntBuffer().put(px)
+                    fos.write(bb.array())
+                    if (i == 0) tray = Bitmap.createScaledBitmap(canvasBmp, 96, 96, true)
+                }
+            }
+            return Pair(total, tray!!)
+        } finally {
+            r.release()
+        }
+    }
+}

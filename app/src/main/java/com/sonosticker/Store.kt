@@ -1,0 +1,127 @@
+package com.sonosticker
+
+import android.content.Context
+import android.graphics.Bitmap
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+data class Sticker(val id: String, val emoji: String, val hasAudio: Boolean)
+
+class Pack(val id: String, var name: String, var version: Int = 1) {
+    val stickers = mutableListOf<Sticker>()
+}
+
+class Made(val webp: File, val opus: File?, val tray: Bitmap, val kb: Int)
+
+object Store {
+    private var root: File? = null
+    private val packs = mutableListOf<Pack>()
+
+    @Synchronized
+    fun init(c: Context) {
+        if (root != null) return
+        root = c.applicationContext.filesDir
+        load()
+    }
+
+    private fun index() = File(root, "packs.json")
+    fun packDir(id: String) = File(root, "packs/$id")
+    fun newId(): String = UUID.randomUUID().toString().replace("-", "").substring(0, 10)
+
+    @Synchronized fun all(): List<Pack> = packs.toList()
+    @Synchronized fun get(id: String): Pack? = packs.firstOrNull { it.id == id }
+
+    @Synchronized
+    fun ensureDefault() {
+        if (packs.isEmpty()) createPack("Mis stickers")
+    }
+
+    @Synchronized
+    fun createPack(name: String): Pack {
+        val p = Pack("p" + newId(), name)
+        packs.add(p)
+        save()
+        return p
+    }
+
+    @Synchronized
+    fun deletePack(id: String) {
+        packs.removeAll { it.id == id }
+        packDir(id).deleteRecursively()
+        save()
+    }
+
+    @Synchronized
+    fun addSticker(packId: String, emoji: String, m: Made) {
+        val p = get(packId) ?: throw IllegalStateException("Pack no encontrado")
+        if (p.stickers.size >= 30) throw IllegalStateException("El pack ya tiene 30 stickers")
+        val dir = packDir(packId)
+        dir.mkdirs()
+        val id = newId()
+        m.webp.copyTo(File(dir, "$id.webp"), true)
+        m.opus?.copyTo(File(dir, "$id.opus"), true)
+        val tray = File(dir, "tray.png")
+        if (!tray.exists()) {
+            FileOutputStream(tray).use { m.tray.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        p.stickers.add(Sticker(id, emoji, m.opus != null))
+        p.version++
+        save()
+    }
+
+    @Synchronized
+    fun removeSticker(packId: String, stickerId: String) {
+        val p = get(packId) ?: return
+        p.stickers.removeAll { it.id == stickerId }
+        val dir = packDir(packId)
+        File(dir, "$stickerId.webp").delete()
+        File(dir, "$stickerId.opus").delete()
+        p.version++
+        save()
+    }
+
+    private fun save() {
+        val arr = JSONArray()
+        for (p in packs) {
+            val o = JSONObject()
+            o.put("id", p.id)
+            o.put("name", p.name)
+            o.put("version", p.version)
+            val s = JSONArray()
+            for (st in p.stickers) {
+                val so = JSONObject()
+                so.put("id", st.id)
+                so.put("emoji", st.emoji)
+                so.put("audio", st.hasAudio)
+                s.put(so)
+            }
+            o.put("stickers", s)
+            arr.put(o)
+        }
+        index().writeText(arr.toString())
+    }
+
+    private fun load() {
+        packs.clear()
+        val f = index()
+        if (!f.exists()) return
+        try {
+            val arr = JSONArray(f.readText())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val p = Pack(o.getString("id"), o.getString("name"), o.optInt("version", 1))
+                val s = o.getJSONArray("stickers")
+                for (j in 0 until s.length()) {
+                    val so = s.getJSONObject(j)
+                    p.stickers.add(Sticker(so.getString("id"), so.optString("emoji", "😊"), so.optBoolean("audio", false)))
+                }
+                packs.add(p)
+            }
+        } catch (e: Exception) {
+            // índice dañado: se empieza vacío
+        }
+    }
+}
