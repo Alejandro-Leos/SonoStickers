@@ -43,11 +43,11 @@ object Webp {
         return o.toByteArray()
     }
 
-    fun mux(frames: List<ByteArray>, w: Int, h: Int, frameMs: Int, out: File) {
+    fun mux(frames: List<ByteArray>, w: Int, h: Int, frameMs: Int, alpha: Boolean, out: File) {
         val body = ByteArrayOutputStream()
         tag(body, "WEBP")
         tag(body, "VP8X"); le(body, 10, 4)
-        body.write(0x12) // animación + alfa
+        body.write(if (alpha) 0x12 else 0x02) // animación (+ alfa si hay)
         le(body, 0, 3); le(body, w - 1, 3); le(body, h - 1, 3)
         tag(body, "ANIM"); le(body, 6, 4)
         le(body, 0, 4) // color de fondo

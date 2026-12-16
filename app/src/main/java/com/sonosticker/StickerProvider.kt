@@ -62,7 +62,7 @@ class StickerProvider : ContentProvider() {
         val p = Store.get(packId)
         if (p != null) {
             for (s in p.stickers) {
-                c.addRow(arrayOf<Any?>("${s.id}.webp", s.emoji, "Sticker", if (s.hasAudio) "${s.id}.opus" else null))
+                c.addRow(arrayOf<Any?>("${s.id}.webp", s.emoji, "Sticker", if (s.hasAudio) "${s.id}.${s.ext}" else null))
             }
         }
         return c
@@ -88,6 +88,7 @@ class StickerProvider : ContentProvider() {
                 n.endsWith(".png") -> "image/png"
                 n.endsWith(".webp") -> "image/webp"
                 n.endsWith(".opus") -> "audio/ogg"
+                n.endsWith(".m4a") -> "audio/mp4"
                 else -> null
             }
         }

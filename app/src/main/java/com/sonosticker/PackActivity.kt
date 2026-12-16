@@ -91,8 +91,11 @@ class PackActivity : Activity() {
             }
         } catch (e: Exception) {
             iv.setImageDrawable(null)
-            box.addView(label("!", 20f, Pal.ink, true), FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            val why = (e.javaClass.simpleName + ": " + (e.message ?: "")).take(90)
+            val tv = label(why, 10f, Pal.ink)
+            tv.setPadding(dp(6), dp(20), dp(6), 0)
+            box.addView(tv, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
         box.addView(iv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         if (s.hasAudio) {
@@ -101,7 +104,7 @@ class PackActivity : Activity() {
             nlp.setMargins(0, dp(4), dp(8), 0)
             box.addView(note, nlp)
         }
-        box.setOnClickListener { if (s.hasAudio) play(File(Store.packDir(pack.id), "${s.id}.opus")) }
+        box.setOnClickListener { if (s.hasAudio) play(File(Store.packDir(pack.id), "${s.id}.${s.ext}")) }
         box.setOnLongClickListener {
             AlertDialog.Builder(this)
                 .setTitle("¿Eliminar este sticker?")

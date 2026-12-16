@@ -22,7 +22,7 @@ object Maker {
 
     fun make(
         ctx: Context, uri: Uri, startMs: Long, endMs: Long,
-        withAudio: Boolean, cover: Boolean, say: (String) -> Unit
+        soundExt: String?, cover: Boolean, say: (String) -> Unit
     ): Made {
         val out = File(ctx.cacheDir, "made")
         out.deleteRecursively()
@@ -35,6 +35,8 @@ object Maker {
         try {
             val webp = File(out, "sticker.webp")
             val bmp = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888)
+            // Recortado: imagen opaca (solo VP8, como la app original). Completo: con transparencia.
+            bmp.setHasAlpha(!cover)
             val buf = ByteArray(FRAME_BYTES)
             val px = IntArray(S * S)
             var done = false
@@ -54,18 +56,18 @@ object Maker {
                         n += step
                     }
                 }
-                Webp.mux(frames, S, S, 1000 * step / BASE_FPS, webp)
+                Webp.mux(frames, S, S, 1000 * step / BASE_FPS, !cover, webp)
                 if (webp.length() <= 500 * 1024) { done = true; break }
             }
             if (!done) throw IllegalStateException("Supera 500 KB. Elige un tramo más corto.")
 
-            var opus: File? = null
-            if (withAudio) {
+            var sound: File? = null
+            if (soundExt != null) {
                 say("Procesando audio…")
-                opus = File(out, "sound.opus")
-                Audio.encode(ctx, uri, startMs * 1000, endMs * 1000, opus)
+                sound = File(out, "sound.$soundExt")
+                Audio.encode(ctx, uri, startMs * 1000, endMs * 1000, sound, soundExt)
             }
-            return Made(webp, opus, tray, ((webp.length() + 1023) / 1024).toInt())
+            return Made(webp, sound, soundExt ?: "", tray, ((webp.length() + 1023) / 1024).toInt())
         } finally {
             raw.delete()
         }

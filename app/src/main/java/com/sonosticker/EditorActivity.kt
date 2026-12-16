@@ -33,7 +33,7 @@ class EditorActivity : Activity() {
     private var startMs = 0L
     private var endMs = 0L
     private var cover = true
-    private var audio = true
+    private var soundMode = 0 // 0 = Opus, 1 = M4A, 2 = sin audio
     private var busy = false
     private var made: Made? = null
     private var emoji = "😊"
@@ -165,7 +165,7 @@ class EditorActivity : Activity() {
             addView(segmented(listOf("1:1 recortado", "9:16 completo"), if (cover) 0 else 1) { cover = (it == 0) })
             addView(spacer(8))
             addView(label("Sonido", 13f, Pal.muted, true))
-            addView(segmented(listOf("Con audio", "Sin audio"), if (audio) 0 else 1) { audio = (it == 0) })
+            addView(segmented(listOf("Opus", "M4A", "Sin audio"), soundMode) { soundMode = it })
             addView(spacer(8))
             addView(label("Emoji", 13f, Pal.muted, true))
             val et = EditText(this@EditorActivity)
@@ -198,11 +198,11 @@ class EditorActivity : Activity() {
         status?.text = "Procesando…"
         val s = startMs
         val e = endMs
-        val withAudio = audio
+        val soundExt: String? = when (soundMode) { 0 -> "opus"; 1 -> "m4a"; else -> null }
         val cv = cover
         Thread {
             try {
-                val r = Maker.make(this, u, s, e, withAudio, cv) { msg -> runOnUiThread { status?.text = msg } }
+                val r = Maker.make(this, u, s, e, soundExt, cv) { msg -> runOnUiThread { status?.text = msg } }
                 runOnUiThread {
                     busy = false
                     made = r
@@ -238,18 +238,21 @@ class EditorActivity : Activity() {
                     anim = d
                 }
             } catch (ex: Exception) {
-                Toast.makeText(this@EditorActivity, "No se puede mostrar el sticker: ${ex.message}", Toast.LENGTH_LONG).show()
+                val msg = "No se puede mostrar el sticker: ${ex.javaClass.simpleName}: ${ex.message}"
+                Toast.makeText(this@EditorActivity, msg, Toast.LENGTH_LONG).show()
+                addView(label(msg, 12f, Pal.ink))
             }
             addView(iv)
-            addView(label("${m.kb} KB · ${if (m.opus != null) "con sonido" else "sin sonido"}", 13f, Pal.muted))
+            addView(label("${m.kb} KB · ${if (m.sound != null) "con sonido (${m.soundExt})" else "sin sonido"}", 13f, Pal.muted))
 
             val a = anim
-            if (m.opus != null) {
+            val snd = m.sound
+            if (snd != null) {
                 addView(button("Escuchar", false) {
                     try {
                         player?.release()
                         val mp = MediaPlayer()
-                        mp.setDataSource(m.opus.path)
+                        mp.setDataSource(snd.path)
                         mp.prepare()
                         a?.stop()
                         a?.start()

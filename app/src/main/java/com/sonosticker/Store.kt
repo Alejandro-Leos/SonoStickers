@@ -8,13 +8,15 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 
-data class Sticker(val id: String, val emoji: String, val hasAudio: Boolean)
+data class Sticker(val id: String, val emoji: String, val ext: String) {
+    val hasAudio: Boolean get() = ext.isNotEmpty()
+}
 
 class Pack(val id: String, var name: String, var version: Int = 1) {
     val stickers = mutableListOf<Sticker>()
 }
 
-class Made(val webp: File, val opus: File?, val tray: Bitmap, val kb: Int)
+class Made(val webp: File, val sound: File?, val soundExt: String, val tray: Bitmap, val kb: Int)
 
 object Store {
     private var root: File? = null
@@ -62,12 +64,12 @@ object Store {
         dir.mkdirs()
         val id = newId()
         m.webp.copyTo(File(dir, "$id.webp"), true)
-        m.opus?.copyTo(File(dir, "$id.opus"), true)
+        m.sound?.copyTo(File(dir, "$id.${m.soundExt}"), true)
         val tray = File(dir, "tray.png")
         if (!tray.exists()) {
             FileOutputStream(tray).use { m.tray.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
-        p.stickers.add(Sticker(id, emoji, m.opus != null))
+        p.stickers.add(Sticker(id, emoji, if (m.sound != null) m.soundExt else ""))
         p.version++
         save()
     }
@@ -79,6 +81,7 @@ object Store {
         val dir = packDir(packId)
         File(dir, "$stickerId.webp").delete()
         File(dir, "$stickerId.opus").delete()
+        File(dir, "$stickerId.m4a").delete()
         p.version++
         save()
     }
@@ -95,7 +98,7 @@ object Store {
                 val so = JSONObject()
                 so.put("id", st.id)
                 so.put("emoji", st.emoji)
-                so.put("audio", st.hasAudio)
+                so.put("ext", st.ext)
                 s.put(so)
             }
             o.put("stickers", s)
@@ -116,7 +119,7 @@ object Store {
                 val s = o.getJSONArray("stickers")
                 for (j in 0 until s.length()) {
                     val so = s.getJSONObject(j)
-                    p.stickers.add(Sticker(so.getString("id"), so.optString("emoji", "😊"), so.optBoolean("audio", false)))
+                    p.stickers.add(Sticker(so.getString("id"), so.optString("emoji", "😊"), so.optString("ext", if (so.optBoolean("audio", false)) "opus" else "")))
                 }
                 packs.add(p)
             }
