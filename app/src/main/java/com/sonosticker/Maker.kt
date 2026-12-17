@@ -3,6 +3,8 @@ package com.sonosticker
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.Color
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -22,14 +24,14 @@ object Maker {
 
     fun make(
         ctx: Context, uri: Uri, startMs: Long, endMs: Long,
-        soundExt: String?, cover: Boolean, say: (String) -> Unit
+        soundExt: String?, cover: Boolean, cancelled: () -> Boolean, say: (String) -> Unit
     ): Made {
         val out = File(ctx.cacheDir, "made")
         out.deleteRecursively()
         out.mkdirs()
         val raw = File(out, "frames.raw")
         say("Leyendo video…")
-        val extracted = extractFrames(ctx, uri, startMs, endMs, cover, raw, say)
+        val extracted = extractFrames(ctx, uri, startMs, endMs, cover, raw, cancelled, say)
         val count = extracted.first
         val tray = extracted.second
         try {
@@ -40,7 +42,9 @@ object Maker {
             val buf = ByteArray(FRAME_BYTES)
             val px = IntArray(S * S)
             var done = false
+            var variant = 0
             for ((i, a) in attempts.withIndex()) {
+                if (cancelled()) throw java.util.concurrent.CancellationException("Cancelado")
                 val step = a.first
                 val q = a.second
                 say("Comprimiendo (${i + 1}/${attempts.size})…")
@@ -56,7 +60,20 @@ object Maker {
                         n += step
                     }
                 }
-                Webp.mux(frames, S, S, 1000 * step / BASE_FPS, !cover, webp)
+                val ms = 1000 * step / BASE_FPS
+                Webp.mux(frames, S, S, ms, !cover, variant, webp)
+                // Se comprueba con el decodificador del propio teléfono; si no lo acepta, se prueban otras variantes.
+                var err = decodeError(webp)
+                var v = variant + 1
+                while (err != null && v < Webp.VARIANTS) {
+                    Webp.mux(frames, S, S, ms, !cover, v, webp)
+                    err = decodeError(webp)
+                    if (err == null) variant = v
+                    v++
+                }
+                if (err != null) {
+                    throw IllegalStateException("Android no puede leer el WebP creado ($err). Fotograma: ${Webp.describe(frames[0])}")
+                }
                 if (webp.length() <= 500 * 1024) { done = true; break }
             }
             if (!done) throw IllegalStateException("Supera 500 KB. Elige un tramo más corto.")
@@ -73,9 +90,19 @@ object Maker {
         }
     }
 
+    private fun decodeError(f: File): String? {
+        return try {
+            val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(f))
+            if (d is AnimatedImageDrawable) d.stop()
+            null
+        } catch (e: Exception) {
+            e.javaClass.simpleName + ": " + (e.message ?: "")
+        }
+    }
+
     private fun extractFrames(
         ctx: Context, uri: Uri, startMs: Long, endMs: Long, cover: Boolean,
-        raw: File, say: (String) -> Unit
+        raw: File, cancelled: () -> Boolean, say: (String) -> Unit
     ): Pair<Int, Bitmap> {
         val r = MediaMetadataRetriever()
         try {
@@ -101,6 +128,7 @@ object Maker {
 
             FileOutputStream(raw).use { fos ->
                 for (i in 0 until total) {
+                    if (cancelled()) throw java.util.concurrent.CancellationException("Cancelado")
                     say("Extrayendo fotogramas ${i + 1}/$total…")
                     val tUs = startMs * 1000 + i * 1_000_000L / BASE_FPS
                     var fr: Bitmap? = try {

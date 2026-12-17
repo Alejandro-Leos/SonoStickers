@@ -1,12 +1,11 @@
 package com.sonosticker
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Intent
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.media.MediaMetadataRetriever
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -14,14 +13,14 @@ import android.os.Looper
 import android.text.InputFilter
 import android.view.Gravity
 import android.view.View
-import android.widget.FrameLayout
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
+import java.util.concurrent.CancellationException
 
 class EditorActivity : Activity() {
     private val MIN = 500L
@@ -33,14 +32,21 @@ class EditorActivity : Activity() {
     private var startMs = 0L
     private var endMs = 0L
     private var cover = true
-    private var soundMode = 0 // 0 = Opus, 1 = M4A, 2 = sin audio
-    private var busy = false
-    private var made: Made? = null
+    private var soundOn = true
+    private var soundFmt = 0 // 0 = Opus, 1 = M4A
     private var emoji = "😊"
+    private var made: Made? = null
+    private var busy = false
+
+    @Volatile
+    private var cancel = false
 
     private var vv: VideoView? = null
-    private var status: TextView? = null
-    private var player: MediaPlayer? = null
+    private var timeLabel: TextView? = null
+    private var emojiEt: EditText? = null
+    private var progressDlg: Dialog? = null
+    private var progressTv: TextView? = null
+
     private val handler = Handler(Looper.getMainLooper())
     private val loop = object : Runnable {
         override fun run() {
@@ -82,153 +88,174 @@ class EditorActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(loop)
-        player?.release()
+        Player.stop()
         super.onDestroy()
     }
 
     private fun fmt(ms: Long) = String.format("%.1f s", ms / 1000.0)
 
+    private fun updateTime() {
+        timeLabel?.text = fmt(startMs) + "  →  " + fmt(endMs) + "   ·   " + fmt(endMs - startMs)
+    }
+
+    // ---------------- Pantalla 1: edición ----------------
     private fun showEdit() {
         handler.removeCallbacks(loop)
         val u = uri ?: return
-        page {
-            addView(label("Nuevo sticker", 24f, bold = true))
+        scaffold {
+            backRow("Cancelar") { finish() }
+            largeTitle("Nuevo sticker")
 
+            val card = FrameLayout(this@EditorActivity)
+            card.background = rounded(Pal.fill, 20)
             val v = VideoView(this@EditorActivity)
-            val box = FrameLayout(this@EditorActivity)
-            box.background = flat(Pal.soft)
-            val vlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(300))
-            vlp.topMargin = dp(14)
-            box.layoutParams = vlp
-            box.addView(v, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+            card.addView(v, FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER))
             v.setVideoURI(u)
             v.setOnPreparedListener { mp ->
                 mp.isLooping = false
                 v.seekTo(startMs.toInt())
                 v.start()
             }
+            v.setOnClickListener { if (v.isPlaying) v.pause() else v.start() }
             vv = v
-            addView(box)
+            addView(card, lp(MATCH, dp(340), bottom = dp(16)))
 
-            val info = label("", 13f, Pal.muted)
-            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            lp.topMargin = dp(12)
-            info.layoutParams = lp
-            addView(info)
-
-            val sbStart = SeekBar(this@EditorActivity)
-            val sbEnd = SeekBar(this@EditorActivity)
-            sbStart.max = (durMs / 100).toInt()
-            sbEnd.max = (durMs / 100).toInt()
-
-            fun paint() {
-                sbStart.progress = (startMs / 100).toInt()
-                sbEnd.progress = (endMs / 100).toInt()
-                info.text = "Inicio ${fmt(startMs)}  ·  Fin ${fmt(endMs)}  ·  Dura ${fmt(endMs - startMs)}"
-            }
-
-            fun changed(fromStart: Boolean, p: Int) {
-                var s = startMs
-                var e = endMs
-                if (fromStart) {
-                    s = p * 100L
-                    if (e - s > MAX) e = s + MAX
-                    if (e - s < MIN) e = minOf(durMs, s + MIN)
-                    if (e - s < MIN) s = e - MIN
-                } else {
-                    e = p * 100L
-                    if (e - s > MAX) s = e - MAX
-                    if (e - s < MIN) s = maxOf(0L, e - MIN)
-                    if (e - s < MIN) e = s + MIN
+            sectionLabel("Recorte")
+            group {
+                val box = LinearLayout(context)
+                box.orientation = LinearLayout.VERTICAL
+                box.setPadding(dp(16), dp(14), dp(16), dp(10))
+                val tl = label("", 15f, Pal.ink, 1)
+                timeLabel = tl
+                box.addView(tl)
+                val bar = RangeBar(context)
+                bar.max = durMs
+                bar.start = startMs
+                bar.end = endMs
+                bar.minSpan = MIN
+                bar.maxSpan = MAX
+                bar.onChange = { s, e, fromStart ->
+                    startMs = s
+                    endMs = e
+                    updateTime()
+                    vv?.seekTo((if (fromStart) s else maxOf(s, e - 1200L)).toInt())
                 }
-                startMs = maxOf(0L, s)
-                endMs = minOf(durMs, e)
-                paint()
-                vv?.seekTo(startMs.toInt())
+                box.addView(bar, lp(MATCH, dp(44), top = dp(6)))
+                addView(box)
+                updateTime()
             }
 
-            fun listener(fromStart: Boolean) = object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, user: Boolean) {
-                    if (user) changed(fromStart, p)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            sectionLabel("Formato")
+            group {
+                val box = LinearLayout(context)
+                box.setPadding(dp(12), dp(12), dp(12), dp(12))
+                box.addView(
+                    segmented(listOf("Recortado 1:1", "Completo 9:16"), if (cover) 0 else 1) { cover = (it == 0) },
+                    LinearLayout.LayoutParams(MATCH, WRAP)
+                )
+                addView(box)
             }
-            sbStart.setOnSeekBarChangeListener(listener(true))
-            sbEnd.setOnSeekBarChangeListener(listener(false))
-            addView(sbStart)
-            addView(sbEnd)
-            paint()
+            val fhint = label("Recortado llena todo el sticker. Completo conserva la imagen entera con bordes transparentes.", 12f, Pal.muted)
+            fhint.setPadding(dp(16), 0, dp(16), dp(16))
+            addView(fhint, lp(MATCH, WRAP, top = dp(-8)))
 
-            addView(label("Formato", 13f, Pal.muted, true))
-            addView(segmented(listOf("1:1 recortado", "9:16 completo"), if (cover) 0 else 1) { cover = (it == 0) })
-            addView(spacer(8))
-            addView(label("Sonido", 13f, Pal.muted, true))
-            addView(segmented(listOf("Opus", "M4A", "Sin audio"), soundMode) { soundMode = it })
-            addView(spacer(8))
-            addView(label("Emoji", 13f, Pal.muted, true))
-            val et = EditText(this@EditorActivity)
-            et.setText(emoji)
-            et.setSingleLine()
-            et.filters = arrayOf<InputFilter>(InputFilter.LengthFilter(8))
-            et.background = flat(Pal.soft, 12)
-            et.setPadding(dp(14), dp(12), dp(14), dp(12))
-            addView(et)
+            sectionLabel("Sonido")
+            group {
+                val fmtBox = LinearLayout(context)
+                fmtBox.setPadding(dp(12), dp(4), dp(12), dp(12))
+                fmtBox.visibility = if (soundOn) View.VISIBLE else View.GONE
+                fmtBox.addView(
+                    segmented(listOf("Opus", "M4A"), soundFmt) { soundFmt = it },
+                    LinearLayout.LayoutParams(MATCH, WRAP)
+                )
+                row("Con sonido", "Usa el audio del mismo tramo", trailing = iosSwitch(soundOn) {
+                    soundOn = it
+                    fmtBox.visibility = if (it) View.VISIBLE else View.GONE
+                })
+                addView(fmtBox)
+            }
 
-            val st = label("", 13f, Pal.muted)
-            val slp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            slp.topMargin = dp(12)
-            st.layoutParams = slp
-            status = st
-            addView(button("Crear sticker") {
-                emoji = et.text.toString().ifBlank { "😊" }
+            sectionLabel("Emoji")
+            group {
+                val et = EditText(this@EditorActivity)
+                et.setText(emoji)
+                et.setSingleLine()
+                et.filters = arrayOf<InputFilter>(InputFilter.LengthFilter(8))
+                et.background = null
+                et.textSize = 24f
+                et.gravity = Gravity.END
+                et.setTextColor(Pal.ink)
+                et.minWidth = dp(90)
+                emojiEt = et
+                row("Emoji del sticker", trailing = et)
+            }
+
+            addView(pill("Crear sticker", 0) {
+                val t = emojiEt?.text?.toString()?.trim() ?: ""
+                emoji = if (t.isEmpty()) "😊" else t
                 create()
             })
-            addView(st)
         }
         handler.post(loop)
     }
 
+    // ---------------- Creación ----------------
     private fun create() {
         if (busy) return
         val u = uri ?: return
         busy = true
+        cancel = false
         vv?.pause()
-        status?.text = "Procesando…"
         val s = startMs
         val e = endMs
-        val soundExt: String? = when (soundMode) { 0 -> "opus"; 1 -> "m4a"; else -> null }
         val cv = cover
+        val ext: String? = if (soundOn) (if (soundFmt == 0) "opus" else "m4a") else null
+        val pr = progressSheet("Creando sticker") {
+            cancel = true
+            progressTv?.text = "Cancelando…"
+        }
+        progressDlg = pr.first
+        progressTv = pr.second
         Thread {
             try {
-                val r = Maker.make(this, u, s, e, soundExt, cv) { msg -> runOnUiThread { status?.text = msg } }
+                val r = Maker.make(this, u, s, e, ext, cv, { cancel }) { msg ->
+                    runOnUiThread { progressTv?.text = msg }
+                }
                 runOnUiThread {
                     busy = false
+                    progressDlg?.dismiss()
                     made = r
                     showResult()
+                }
+            } catch (ex: CancellationException) {
+                runOnUiThread {
+                    busy = false
+                    progressDlg?.dismiss()
                 }
             } catch (ex: Exception) {
                 runOnUiThread {
                     busy = false
-                    status?.text = ex.message ?: "No se pudo crear el sticker."
+                    progressDlg?.dismiss()
+                    infoSheet("No se pudo crear el sticker", ex.message ?: "Error desconocido")
                 }
             }
         }.start()
     }
 
+    // ---------------- Pantalla 2: resultado ----------------
     private fun showResult() {
         handler.removeCallbacks(loop)
         val m = made ?: return
-        page {
-            addView(label("Tu sticker", 24f, bold = true))
+        scaffold {
+            backRow("Editar") { showEdit() }
+            largeTitle("Tu sticker")
+
+            val card = FrameLayout(this@EditorActivity)
+            card.background = rounded(Pal.fill, 24)
             val iv = ImageView(this@EditorActivity)
-            iv.background = flat(Pal.soft)
-            val ilp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(300))
-            ilp.topMargin = dp(14)
-            iv.layoutParams = ilp
             iv.scaleType = ImageView.ScaleType.FIT_CENTER
             var anim: AnimatedImageDrawable? = null
+            var problem: String? = null
             try {
                 val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(m.webp))
                 iv.setImageDrawable(d)
@@ -238,76 +265,70 @@ class EditorActivity : Activity() {
                     anim = d
                 }
             } catch (ex: Exception) {
-                val msg = "No se puede mostrar el sticker: ${ex.javaClass.simpleName}: ${ex.message}"
-                Toast.makeText(this@EditorActivity, msg, Toast.LENGTH_LONG).show()
-                addView(label(msg, 12f, Pal.ink))
+                problem = ex.javaClass.simpleName + ": " + (ex.message ?: "")
             }
-            addView(iv)
-            addView(label("${m.kb} KB · ${if (m.sound != null) "con sonido (${m.soundExt})" else "sin sonido"}", 13f, Pal.muted))
+            card.addView(iv, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(card, lp(MATCH, dp(320), bottom = dp(12)))
 
-            val a = anim
+            val info = label("${m.kb} KB · " + (if (m.sound != null) "con sonido (${m.soundExt})" else "sin sonido"), 14f, Pal.muted)
+            info.gravity = Gravity.CENTER
+            addView(info, lp(MATCH, WRAP, bottom = dp(8)))
+            if (problem != null) {
+                val pt = label(problem, 12f, Pal.danger)
+                pt.gravity = Gravity.CENTER
+                addView(pt, lp(MATCH, WRAP, bottom = dp(8)))
+            }
+
             val snd = m.sound
             if (snd != null) {
-                addView(button("Escuchar", false) {
-                    try {
-                        player?.release()
-                        val mp = MediaPlayer()
-                        mp.setDataSource(snd.path)
-                        mp.prepare()
-                        a?.stop()
-                        a?.start()
-                        mp.start()
-                        player = mp
-                    } catch (ex: Exception) {
-                        Toast.makeText(this@EditorActivity, "No se pudo reproducir el audio", Toast.LENGTH_SHORT).show()
-                    }
+                addView(pill("Reproducir sonido", 1) {
+                    Player.play(snd)
+                    anim?.stop()
+                    anim?.start()
                 })
             }
-            addView(button("Guardar en un pack") { choosePack() })
-            addView(button("Volver a editar", false) { showEdit() })
+            addView(pill("Guardar en un pack", 0) { choosePack() })
+            addView(pill("Descartar", 3) { finish() })
         }
     }
 
     private fun choosePack() {
         val direct = targetPack
-        if (direct != null && Store.get(direct) != null) {
-            saveTo(direct)
-            return
+        if (direct != null) {
+            val p = Store.get(direct)
+            if (p != null) {
+                saveTo(p)
+                return
+            }
         }
         val packs = Store.all()
-        val names = packs.map { it.name } + "＋ Nuevo pack"
-        AlertDialog.Builder(this)
-            .setTitle("¿En qué pack?")
-            .setItems(names.toTypedArray()) { _, i ->
-                if (i < packs.size) saveTo(packs[i].id) else askNewPack()
+        val names = ArrayList<String>()
+        for (p in packs) names.add(p.name + (if (p.stickers.size >= Store.MAX_STICKERS) " (lleno)" else ""))
+        names.add("Nuevo pack…")
+        listSheet("Guardar en", names) { i ->
+            if (i < packs.size) {
+                saveTo(packs[i])
+            } else {
+                inputSheet("Nuevo pack", "Nombre del pack", "", "Crear") { n -> saveTo(Store.createPack(n)) }
             }
-            .show()
-    }
-
-    private fun askNewPack() {
-        val et = EditText(this)
-        et.hint = "Nombre del pack"
-        et.setSingleLine()
-        et.setPadding(dp(20), dp(16), dp(20), dp(16))
-        AlertDialog.Builder(this)
-            .setTitle("Nuevo pack")
-            .setView(et)
-            .setPositiveButton("Crear") { _, _ ->
-                val n = et.text.toString().trim()
-                if (n.isNotEmpty()) saveTo(Store.createPack(n).id)
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
-    }
-
-    private fun saveTo(packId: String) {
-        val m = made ?: return
-        try {
-            Store.addSticker(packId, emoji, m)
-            startActivity(Intent(this, PackActivity::class.java).putExtra("pack", packId))
-            finish()
-        } catch (ex: Exception) {
-            Toast.makeText(this, ex.message ?: "No se pudo guardar", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun saveTo(p: Pack) {
+        val m = made ?: return
+        if (p.stickers.size >= Store.MAX_STICKERS) {
+            infoSheet("Pack lleno", "«${p.name}» ya tiene ${Store.MAX_STICKERS} stickers. Elige otro pack.")
+            return
+        }
+        try {
+            Store.addSticker(p.id, emoji, m)
+        } catch (ex: Exception) {
+            infoSheet("No se pudo guardar", ex.message ?: "Error desconocido")
+            return
+        }
+        if (targetPack == null) {
+            startActivity(Intent(this, PackActivity::class.java).putExtra("pack", p.id))
+        }
+        finish()
     }
 }

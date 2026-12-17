@@ -1,24 +1,17 @@
 package com.sonosticker
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.graphics.ImageDecoder
-import android.graphics.drawable.AnimatedImageDrawable
-import android.media.MediaPlayer
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
-import java.io.File
 
 class PackActivity : Activity() {
     private var packId = ""
-    private var player: MediaPlayer? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,100 +29,52 @@ class PackActivity : Activity() {
         if (packId.isNotEmpty()) render()
     }
 
-    override fun onDestroy() {
-        player?.release()
-        super.onDestroy()
-    }
-
     private fun render() {
         val pack = Store.get(packId)
         if (pack == null) {
             finish()
             return
         }
-        page {
-            addView(label(pack.name, 26f, bold = true))
-            addView(label("${pack.stickers.size}/30 stickers · WhatsApp pide 3 como mínimo", 13f, Pal.muted))
-            addView(spacer(16))
+        scaffold {
+            backRow("Packs") { finish() }
+            largeTitle(pack.name)
+            val n = pack.stickers.size
+            val sub = "$n de ${Store.MAX_STICKERS} stickers" + (if (n < 3) " · necesitas 3 para WhatsApp" else "")
+            addView(label(sub, 14f, Pal.muted), lp(MATCH, WRAP, bottom = dp(14), left = dp(4)))
 
-            val cell = (resources.displayMetrics.widthPixels - dp(40) - dp(16)) / 3
-            for (rowItems in pack.stickers.chunked(3)) {
-                val row = LinearLayout(this@PackActivity)
-                row.orientation = LinearLayout.HORIZONTAL
-                val rlp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                rlp.bottomMargin = dp(8)
-                row.layoutParams = rlp
-                for ((i, s) in rowItems.withIndex()) {
-                    val v = stickerCell(pack, s, cell)
-                    val lp = LinearLayout.LayoutParams(cell, cell)
-                    if (i > 0) lp.leftMargin = dp(8)
-                    v.layoutParams = lp
-                    row.addView(v)
-                }
-                addView(row)
+            val size = tileSize(3)
+            val tiles = ArrayList<View>()
+            for (s in pack.stickers) {
+                tiles.add(stickerTile(pack, s, size) { stickerSheet(pack, s) { render() } })
             }
+            if (n < Store.MAX_STICKERS) tiles.add(addTile(size))
+            addView(gridOf(tiles, 3, size))
 
-            addView(spacer(8))
-            addView(button("Añadir a WhatsApp") { addToWhatsApp(pack) })
-            addView(button("Nuevo sticker aquí", false) { pickVideo() })
-            addView(button("Eliminar pack", false) { confirmDeletePack(pack) })
+            addView(pill("Añadir a WhatsApp", 0) { addToWhatsApp(pack) })
+            addView(spacer(18))
+            group {
+                row("Renombrar pack", titleColor = Pal.accent) {
+                    inputSheet("Renombrar pack", "Nombre del pack", pack.name, "Guardar") { name ->
+                        Store.rename(pack.id, name)
+                        render()
+                    }
+                }
+                row("Eliminar pack", titleColor = Pal.danger) {
+                    confirmSheet("¿Eliminar «${pack.name}»?", "Se borrarán todos sus stickers de esta app.", "Eliminar", true) {
+                        Store.deletePack(pack.id)
+                        finish()
+                    }
+                }
+            }
         }
     }
 
-    private fun stickerCell(pack: Pack, s: Sticker, size: Int): View {
+    private fun addTile(size: Int): View {
         val box = FrameLayout(this)
-        box.background = flat(Pal.soft, 12)
-        val iv = ImageView(this)
-        iv.scaleType = ImageView.ScaleType.FIT_CENTER
-        try {
-            val src = ImageDecoder.createSource(File(Store.packDir(pack.id), "${s.id}.webp"))
-            val d = ImageDecoder.decodeDrawable(src) { dec, _, _ -> dec.setTargetSize(size, size) }
-            iv.setImageDrawable(d)
-            if (d is AnimatedImageDrawable) {
-                d.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                d.start()
-            }
-        } catch (e: Exception) {
-            iv.setImageDrawable(null)
-            val why = (e.javaClass.simpleName + ": " + (e.message ?: "")).take(90)
-            val tv = label(why, 10f, Pal.ink)
-            tv.setPadding(dp(6), dp(20), dp(6), 0)
-            box.addView(tv, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        }
-        box.addView(iv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        if (s.hasAudio) {
-            val note = label("♪", 14f, Pal.ink, true)
-            val nlp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.TOP)
-            nlp.setMargins(0, dp(4), dp(8), 0)
-            box.addView(note, nlp)
-        }
-        box.setOnClickListener { if (s.hasAudio) play(File(Store.packDir(pack.id), "${s.id}.${s.ext}")) }
-        box.setOnLongClickListener {
-            AlertDialog.Builder(this)
-                .setTitle("¿Eliminar este sticker?")
-                .setPositiveButton("Eliminar") { _, _ ->
-                    Store.removeSticker(pack.id, s.id)
-                    render()
-                }
-                .setNegativeButton("Cancelar", null)
-                .show()
-            true
-        }
+        box.background = rounded(Pal.tint, 16)
+        box.addView(IconView(this, 2, Pal.accent), FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+        box.pressable(0.95f) { pickVideo() }
         return box
-    }
-
-    private fun play(f: File) {
-        try {
-            player?.release()
-            val mp = MediaPlayer()
-            mp.setDataSource(f.path)
-            mp.prepare()
-            mp.start()
-            player = mp
-        } catch (e: Exception) {
-            Toast.makeText(this, "No se pudo reproducir el audio", Toast.LENGTH_SHORT).show()
-        }
     }
 
     private fun pickVideo() {
@@ -138,6 +83,23 @@ class PackActivity : Activity() {
         i.addCategory(Intent.CATEGORY_OPENABLE)
         @Suppress("DEPRECATION")
         startActivityForResult(i, 1)
+    }
+
+    private fun addToWhatsApp(pack: Pack) {
+        if (pack.stickers.size < 3) {
+            infoSheet("Faltan stickers", "WhatsApp necesita al menos 3 stickers en el pack. Ahora tiene ${pack.stickers.size}.")
+            return
+        }
+        val i = Intent("com.whatsapp.intent.action.ENABLE_STICKER_PACK")
+        i.putExtra("sticker_pack_id", pack.id)
+        i.putExtra("sticker_pack_authority", StickerProvider.AUTH)
+        i.putExtra("sticker_pack_name", pack.name)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, 200)
+        } catch (e: ActivityNotFoundException) {
+            infoSheet("No se pudo abrir WhatsApp", "Comprueba que WhatsApp esté instalado y actualizado.")
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -150,42 +112,13 @@ class PackActivity : Activity() {
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             startActivity(i)
         }
-        if (requestCode == 200 && resultCode != RESULT_OK) {
-            val why = data?.getStringExtra("validation_error")
-            AlertDialog.Builder(this)
-                .setTitle("WhatsApp rechazó el pack")
-                .setMessage(if (why.isNullOrBlank()) "WhatsApp no dio un motivo." else why)
-                .setPositiveButton("Entendido", null)
-                .show()
-        }
-    }
-
-    private fun addToWhatsApp(pack: Pack) {
-        if (pack.stickers.size < 3) {
-            Toast.makeText(this, "Necesitas al menos 3 stickers en el pack", Toast.LENGTH_LONG).show()
-            return
-        }
-        val i = Intent("com.whatsapp.intent.action.ENABLE_STICKER_PACK")
-        i.putExtra("sticker_pack_id", pack.id)
-        i.putExtra("sticker_pack_authority", StickerProvider.AUTH)
-        i.putExtra("sticker_pack_name", pack.name)
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(i, 200)
-        } catch (e: ActivityNotFoundException) {
-            Toast.makeText(this, "No se pudo abrir WhatsApp. Actualízalo e inténtalo otra vez.", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    private fun confirmDeletePack(pack: Pack) {
-        AlertDialog.Builder(this)
-            .setTitle("¿Eliminar \"${pack.name}\"?")
-            .setMessage("Se borrarán sus stickers de esta app.")
-            .setPositiveButton("Eliminar") { _, _ ->
-                Store.deletePack(pack.id)
-                finish()
+        if (requestCode == 200) {
+            if (resultCode == RESULT_OK) {
+                Toast.makeText(this, "Pack añadido a WhatsApp", Toast.LENGTH_SHORT).show()
+            } else {
+                val why = data?.getStringExtra("validation_error")
+                if (!why.isNullOrBlank()) infoSheet("WhatsApp rechazó el pack", why)
             }
-            .setNegativeButton("Cancelar", null)
-            .show()
+        }
     }
 }

@@ -1,6 +1,6 @@
 # SonoSticker
 
-Tu app propia de stickers de WhatsApp con audio. Estilo plano y minimalista.
+Tu app propia de stickers de WhatsApp con audio. Diseño estilo iOS, con modo claro y oscuro.
 
 ## Qué hace
 - Elegir un video (o compartirlo desde otra app hacia SonoSticker).
@@ -10,6 +10,8 @@ Tu app propia de stickers de WhatsApp con audio. Estilo plano y minimalista.
 - Sticker WebP animado de 512x512 y máximo 500 KB (baja FPS y calidad solo si hace falta).
 - Packs de hasta 30 stickers, vista previa, tocar para oír, mantener para borrar.
 - Botón "Añadir a WhatsApp".
+- Pestaña **Creados** con todos tus stickers, del más nuevo al más viejo.
+- Antes de guardar, la app comprueba cada sticker con el decodificador del teléfono; si falla, muestra el motivo exacto.
 
 ## Cómo compilarlo en GitHub (sin instalar nada)
 1. Crea un repositorio nuevo en github.com (privado está bien).
