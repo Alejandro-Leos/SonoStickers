@@ -1,5 +1,9 @@
 package com.sonosticker
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ArgbEvaluator
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Dialog
 import android.content.Context
@@ -27,6 +31,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -219,14 +224,18 @@ class IconView(ctx: Context, var kind: Int, var color: Int) : View(ctx) {
     }
 }
 
-/** Pantalla base: fondo, barras del sistema y columna con scroll. */
+/** Colores de las barras del sistema según modo claro u oscuro. */
 @Suppress("DEPRECATION")
-fun Activity.scaffold(bottomPad: Int = 40, build: LinearLayout.() -> Unit): FrameLayout {
+fun Activity.prepareWindow() {
     Pal.init(this)
     window.statusBarColor = Pal.bg
     window.navigationBarColor = Pal.bg
     window.decorView.systemUiVisibility =
         if (Pal.dark) 0 else (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
+}
+
+/** Columna con scroll lista para llenar. */
+fun Activity.scrollContent(bottomPad: Int = 40, build: LinearLayout.() -> Unit): ScrollView {
     val col = LinearLayout(this)
     col.orientation = LinearLayout.VERTICAL
     col.setPadding(dp(20), dp(12), dp(20), dp(bottomPad))
@@ -235,6 +244,13 @@ fun Activity.scaffold(bottomPad: Int = 40, build: LinearLayout.() -> Unit): Fram
     sv.isFillViewport = true
     sv.overScrollMode = View.OVER_SCROLL_NEVER
     sv.addView(col)
+    return sv
+}
+
+/** Pantalla base: fondo, barras del sistema y columna con scroll. */
+fun Activity.scaffold(bottomPad: Int = 40, build: LinearLayout.() -> Unit): FrameLayout {
+    prepareWindow()
+    val sv = scrollContent(bottomPad, build)
     val root = FrameLayout(this)
     root.setBackgroundColor(Pal.bg)
     root.addView(sv, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -363,32 +379,106 @@ fun Context.iosSwitch(checked: Boolean, onChange: (Boolean) -> Unit): Switch {
     return s
 }
 
-/** Barra de pestañas flotante. */
-fun Activity.tabBar(selected: Int, onSelect: (Int) -> Unit): View {
-    val bar = LinearLayout(this)
-    bar.orientation = LinearLayout.HORIZONTAL
-    bar.gravity = Gravity.CENTER
-    bar.setPadding(dp(6), dp(6), dp(6), dp(6))
-    val bg = rounded((Pal.card and 0x00FFFFFF) or 0xF2000000.toInt(), 34)
-    bg.setStroke(1, Pal.line)
-    bar.background = bg
-    bar.elevation = dpf(10f)
-    val names = listOf("Packs", "Creados")
-    for (i in names.indices) {
-        val item = LinearLayout(this)
-        item.orientation = LinearLayout.VERTICAL
-        item.gravity = Gravity.CENTER
-        item.setPadding(dp(26), dp(7), dp(26), dp(7))
-        val col = if (i == selected) Pal.accent else Pal.muted
-        if (i == selected) item.background = rounded(Pal.tint, 28)
-        item.addView(IconView(this, if (i == 0) 0 else 1, col), LinearLayout.LayoutParams(dp(24), dp(24)))
-        val t = label(names[i], 11f, col, 1)
-        t.gravity = Gravity.CENTER
-        item.addView(t)
-        item.pressable(0.95f) { if (i != selected) onSelect(i) }
-        bar.addView(item)
+/** Barra de pestañas flotante con burbuja que se desliza entre opciones, como en iOS. */
+class TabBar(private val a: Activity, names: List<String>, initial: Int, private val onSelect: (Int) -> Unit) {
+    val view = FrameLayout(a)
+    var selected = initial
+        private set
+
+    private val itemW = a.dp(112)
+    private val itemH = a.dp(56)
+    private val bubble = View(a)
+    private val icons = ArrayList<IconView>()
+    private val labels = ArrayList<TextView>()
+    private var anim: ValueAnimator? = null
+
+    private fun tone(on: Boolean): Int = if (on) Pal.accent else Pal.muted
+
+    init {
+        val pad = a.dp(6)
+        view.setPadding(pad, pad, pad, pad)
+        val bg = a.rounded((Pal.card and 0x00FFFFFF) or 0xF2000000.toInt(), 36)
+        bg.setStroke(1, Pal.line)
+        view.background = bg
+        view.elevation = a.dpf(10f)
+
+        bubble.background = a.rounded(Pal.tint, 28)
+        view.addView(bubble, FrameLayout.LayoutParams(itemW, itemH))
+        bubble.translationX = (initial * itemW).toFloat()
+
+        val row = LinearLayout(a)
+        row.orientation = LinearLayout.HORIZONTAL
+        for (i in names.indices) {
+            val item = LinearLayout(a)
+            item.orientation = LinearLayout.VERTICAL
+            item.gravity = Gravity.CENTER
+            val ic = IconView(a, if (i == 0) 0 else 1, tone(i == initial))
+            item.addView(ic, LinearLayout.LayoutParams(a.dp(24), a.dp(24)))
+            val t = a.label(names[i], 11f, tone(i == initial), 1)
+            t.gravity = Gravity.CENTER
+            t.isSingleLine = true
+            t.setPadding(0, a.dp(2), 0, 0)
+            item.addView(t, LinearLayout.LayoutParams(MATCH, WRAP))
+            item.pressable(0.95f) { select(i, true) }
+            row.addView(item, LinearLayout.LayoutParams(itemW, itemH))
+            icons.add(ic)
+            labels.add(t)
+        }
+        view.addView(row, FrameLayout.LayoutParams(WRAP, WRAP))
     }
-    return bar
+
+    private fun paintFinal() {
+        for (i in icons.indices) {
+            val c = tone(i == selected)
+            icons[i].color = c
+            icons[i].invalidate()
+            labels[i].setTextColor(c)
+        }
+    }
+
+    fun select(i: Int, animate: Boolean) {
+        if (i == selected) return
+        val from = selected
+        selected = i
+        onSelect(i)
+        val x0 = (from * itemW).toFloat()
+        val x1 = (i * itemW).toFloat()
+        anim?.cancel()
+        if (!animate) {
+            bubble.translationX = x1
+            paintFinal()
+            return
+        }
+        val ev = ArgbEvaluator()
+        val va = ValueAnimator.ofFloat(0f, 1f)
+        va.duration = 400
+        va.interpolator = PathInterpolator(0.25f, 0.85f, 0.25f, 1f)
+        va.addUpdateListener { u ->
+            val t = u.animatedValue as Float
+            bubble.translationX = x0 + (x1 - x0) * t
+            val stretch = Math.sin(Math.PI * t).toFloat()
+            bubble.scaleX = 1f + 0.18f * stretch
+            bubble.scaleY = 1f - 0.07f * stretch
+            val on = ev.evaluate(t, Pal.muted, Pal.accent) as Int
+            val off = ev.evaluate(t, Pal.accent, Pal.muted) as Int
+            icons[i].color = on
+            icons[i].invalidate()
+            labels[i].setTextColor(on)
+            icons[from].color = off
+            icons[from].invalidate()
+            labels[from].setTextColor(off)
+        }
+        va.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                bubble.scaleX = 1f
+                bubble.scaleY = 1f
+                bubble.translationX = x1
+                paintFinal()
+            }
+        })
+        anim = va
+        va.start()
+    }
 }
 
 // ---------------- Hojas deslizables ----------------

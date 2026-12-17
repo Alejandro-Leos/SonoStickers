@@ -17,21 +17,51 @@ import kotlin.math.roundToInt
 /** Convierte un tramo de video en sticker WebP animado (512x512, <= 500 KB) y, si se pide, su audio Opus. */
 object Maker {
     const val S = 512
-    private const val BASE_FPS = 15
     private const val FRAME_BYTES = S * S * 4
-    // (cada cuántos fotogramas se toma uno, calidad). Si pesa de más, baja FPS y calidad.
-    private val attempts = listOf(1 to 70, 1 to 50, 1 to 35, 2 to 45, 2 to 30, 2 to 20, 3 to 30)
+    private const val LIMIT = 500 * 1024
+
+    /**
+     * Lista de intentos (cada cuántos fotogramas se toma uno, calidad).
+     * La app prefiere conservar los fps y baja primero la calidad; si aun así pesa más de 500 KB, baja los fps.
+     */
+    private fun plan(fps: Int): List<Pair<Int, Int>> {
+        if (fps <= 15) return listOf(1 to 70, 1 to 50, 1 to 35, 2 to 45, 2 to 30, 2 to 20, 3 to 30)
+        val steps = listOf(1, 2, 3, 4, 6, 12).filter { fps / it >= 5 }
+        val out = ArrayList<Pair<Int, Int>>()
+        for ((i, st) in steps.withIndex()) {
+            val qs = if (i == steps.size - 1) listOf(60, 45, 32, 25, 20) else listOf(60, 45, 32)
+            for (q in qs) out.add(Pair(st, q))
+        }
+        return out
+    }
+
+    /** Calcula a ojo cuánto pesaría el sticker comprimiendo solo 4 fotogramas de muestra. */
+    private fun estimate(raw: File, idxs: List<Int>, q: Int, bmp: Bitmap, buf: ByteArray, px: IntArray): Long {
+        val n = idxs.size
+        val picks = if (n <= 4) idxs else listOf(idxs[0], idxs[n / 3], idxs[2 * n / 3], idxs[n - 1])
+        var sum = 0L
+        RandomAccessFile(raw, "r").use { f ->
+            for (k in picks) {
+                f.seek(k.toLong() * FRAME_BYTES)
+                f.readFully(buf)
+                ByteBuffer.wrap(buf).asIntBuffer().get(px)
+                bmp.setPixels(px, 0, S, 0, 0, S, S)
+                sum += Webp.encodeFrame(bmp, q).size
+            }
+        }
+        return sum / picks.size * n + 2000L
+    }
 
     fun make(
         ctx: Context, uri: Uri, startMs: Long, endMs: Long,
-        soundExt: String?, cover: Boolean, cancelled: () -> Boolean, say: (String) -> Unit
+        soundExt: String?, cover: Boolean, fps: Int, cancelled: () -> Boolean, say: (String) -> Unit
     ): Made {
         val out = File(ctx.cacheDir, "made")
         out.deleteRecursively()
         out.mkdirs()
         val raw = File(out, "frames.raw")
         say("Leyendo video…")
-        val extracted = extractFrames(ctx, uri, startMs, endMs, cover, raw, cancelled, say)
+        val extracted = extractFrames(ctx, uri, startMs, endMs, cover, fps, raw, cancelled, say)
         val count = extracted.first
         val tray = extracted.second
         try {
@@ -43,30 +73,43 @@ object Maker {
             val px = IntArray(S * S)
             var done = false
             var variant = 0
+            val attempts = plan(fps)
             for ((i, a) in attempts.withIndex()) {
                 if (cancelled()) throw java.util.concurrent.CancellationException("Cancelado")
-                val step = a.first
+                val st = a.first
                 val q = a.second
-                say("Comprimiendo (${i + 1}/${attempts.size})…")
+                val idxs = ArrayList<Int>()
+                var n = 0
+                while (n < count) {
+                    idxs.add(n)
+                    n += st
+                }
+                val lastTry = i == attempts.size - 1
+                say("Probando ajuste ${i + 1}/${attempts.size}…")
+                if (!lastTry && estimate(raw, idxs, q, bmp, buf, px) > LIMIT * 1.3) continue
+                say("Comprimiendo ${i + 1}/${attempts.size}…")
                 val frames = ArrayList<ByteArray>()
                 RandomAccessFile(raw, "r").use { f ->
-                    var n = 0
-                    while (n < count) {
-                        f.seek(n.toLong() * FRAME_BYTES)
+                    for ((k, idx) in idxs.withIndex()) {
+                        if (k % 12 == 0 && cancelled()) throw java.util.concurrent.CancellationException("Cancelado")
+                        f.seek(idx.toLong() * FRAME_BYTES)
                         f.readFully(buf)
                         ByteBuffer.wrap(buf).asIntBuffer().get(px)
                         bmp.setPixels(px, 0, S, 0, 0, S, S)
                         frames.add(Webp.encodeFrame(bmp, q))
-                        n += step
                     }
                 }
-                val ms = 1000 * step / BASE_FPS
-                Webp.mux(frames, S, S, ms, !cover, variant, webp)
+                // Duración de cada fotograma en ms, repartida para que el promedio sea exacto (p. ej. 16 y 17 ms para 60 fps).
+                val stepMs = 1000.0 * st / fps
+                val durs = IntArray(frames.size) { k ->
+                    (Math.round((k + 1) * stepMs) - Math.round(k * stepMs)).toInt().coerceAtLeast(8)
+                }
+                Webp.mux(frames, S, S, durs, !cover, variant, webp)
                 // Se comprueba con el decodificador del propio teléfono; si no lo acepta, se prueban otras variantes.
                 var err = decodeError(webp)
                 var v = variant + 1
                 while (err != null && v < Webp.VARIANTS) {
-                    Webp.mux(frames, S, S, ms, !cover, v, webp)
+                    Webp.mux(frames, S, S, durs, !cover, v, webp)
                     err = decodeError(webp)
                     if (err == null) variant = v
                     v++
@@ -74,7 +117,7 @@ object Maker {
                 if (err != null) {
                     throw IllegalStateException("Android no puede leer el WebP creado ($err). Fotograma: ${Webp.describe(frames[0])}")
                 }
-                if (webp.length() <= 500 * 1024) { done = true; break }
+                if (webp.length() <= LIMIT) { done = true; break }
             }
             if (!done) throw IllegalStateException("Supera 500 KB. Elige un tramo más corto.")
 
@@ -101,7 +144,7 @@ object Maker {
     }
 
     private fun extractFrames(
-        ctx: Context, uri: Uri, startMs: Long, endMs: Long, cover: Boolean,
+        ctx: Context, uri: Uri, startMs: Long, endMs: Long, cover: Boolean, fps: Int,
         raw: File, cancelled: () -> Boolean, say: (String) -> Unit
     ): Pair<Int, Bitmap> {
         val r = MediaMetadataRetriever()
@@ -117,7 +160,10 @@ object Maker {
             val k = if (cover) S.toFloat() / minOf(w, h) else S.toFloat() / maxOf(w, h)
             val sw = maxOf(2, (w * k).roundToInt())
             val sh = maxOf(2, (h * k).roundToInt())
-            val total = ((endMs - startMs) * BASE_FPS / 1000).toInt().coerceAtLeast(2)
+            val total = ((endMs - startMs) * fps / 1000).toInt().coerceAtLeast(2)
+            if (ctx.cacheDir.usableSpace < total.toLong() * FRAME_BYTES + 50L * 1024 * 1024) {
+                throw IllegalStateException("No hay espacio libre suficiente en el teléfono para procesar este tramo con ese nivel de fluidez. Libera espacio o baja la fluidez.")
+            }
 
             val canvasBmp = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888)
             val c = Canvas(canvasBmp)
@@ -130,7 +176,7 @@ object Maker {
                 for (i in 0 until total) {
                     if (cancelled()) throw java.util.concurrent.CancellationException("Cancelado")
                     say("Extrayendo fotogramas ${i + 1}/$total…")
-                    val tUs = startMs * 1000 + i * 1_000_000L / BASE_FPS
+                    val tUs = startMs * 1000 + i * 1_000_000L / fps
                     var fr: Bitmap? = try {
                         r.getScaledFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST, sw, sh)
                     } catch (e: Exception) { null }

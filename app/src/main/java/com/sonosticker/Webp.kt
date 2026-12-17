@@ -75,7 +75,7 @@ object Webp {
         return o.toByteArray()
     }
 
-    fun mux(frames: List<ByteArray>, w: Int, h: Int, frameMs: Int, alpha: Boolean, variant: Int, out: File) {
+    fun mux(frames: List<ByteArray>, w: Int, h: Int, durations: IntArray, alpha: Boolean, variant: Int, out: File) {
         val chunkMode = when (variant) { 3 -> 1; 4 -> 2; else -> 0 }
         val anmfFlags = when (variant) { 0, 3 -> 1; 1, 4 -> 0; else -> 2 }
         val bg = if (variant == 2) -1 else 0
@@ -89,12 +89,12 @@ object Webp {
         tag(body, "ANIM"); le(body, 6, 4)
         le(body, bg, 4)  // color de fondo
         le(body, 0, 2)   // repeticiones: 0 = infinito
-        for (f in frames) {
+        for ((fi, f) in frames.withIndex()) {
             val c = imageChunks(f, chunkMode)
             tag(body, "ANMF"); le(body, 16 + c.size, 4)
             le(body, 0, 3); le(body, 0, 3)
             le(body, w - 1, 3); le(body, h - 1, 3)
-            le(body, frameMs, 3)
+            le(body, durations[fi], 3)
             body.write(anmfFlags)
             body.write(c)
             if ((c.size and 1) == 1) body.write(0)

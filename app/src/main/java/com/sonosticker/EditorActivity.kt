@@ -21,6 +21,7 @@ import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
 import java.util.concurrent.CancellationException
+import kotlin.math.roundToInt
 
 class EditorActivity : Activity() {
     private val MIN = 500L
@@ -32,6 +33,9 @@ class EditorActivity : Activity() {
     private var startMs = 0L
     private var endMs = 0L
     private var cover = true
+    private var fps = 15
+    private var fpsOptions: List<Int> = listOf(15)
+    private var fpsHint: TextView? = null
     private var soundOn = true
     private var soundFmt = 0 // 0 = Opus, 1 = M4A
     private var emoji = "😊"
@@ -72,6 +76,15 @@ class EditorActivity : Activity() {
             val r = MediaMetadataRetriever()
             r.setDataSource(this, u)
             durMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0L
+            val cap = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
+            val count = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toFloatOrNull()
+            val src = cap ?: (if (count != null && durMs > 0L) count * 1000f / durMs else 30f)
+            val o = ArrayList<Int>()
+            o.add(15)
+            if (src >= 16f && src < 28.5f) o.add(src.roundToInt())
+            if (src >= 28.5f) o.add(30)
+            if (src >= 58.5f) o.add(60)
+            fpsOptions = o
             r.release()
         } catch (e: Exception) {
             durMs = 0L
@@ -93,6 +106,13 @@ class EditorActivity : Activity() {
     }
 
     private fun fmt(ms: Long) = String.format("%.1f s", ms / 1000.0)
+
+    private fun hintFor(f: Int): String = when {
+        f <= 15 -> "Equilibrio entre fluidez y peso. Es lo más rápido de crear."
+        f < 28 -> "Velocidad original del video."
+        f < 59 -> "Más fluido. Tarda más en crearse y pesa más; si pasa de 500 KB, la app baja los fotogramas sola."
+        else -> "Muy fluido, pero 500 KB solo alcanzan para tramos muy cortos (1 o 2 s). Si pasa del límite, la app baja los fotogramas sola."
+    }
 
     private fun updateTime() {
         timeLabel?.text = fmt(startMs) + "  →  " + fmt(endMs) + "   ·   " + fmt(endMs - startMs)
@@ -159,6 +179,29 @@ class EditorActivity : Activity() {
             fhint.setPadding(dp(16), 0, dp(16), dp(16))
             addView(fhint, lp(MATCH, WRAP, top = dp(-8)))
 
+            if (fpsOptions.size > 1) {
+                sectionLabel("Fluidez")
+                group {
+                    val box = LinearLayout(context)
+                    box.setPadding(dp(12), dp(12), dp(12), dp(12))
+                    val names = ArrayList<String>()
+                    for (o in fpsOptions) names.add("$o fps")
+                    val cur = fpsOptions.indexOf(fps).coerceAtLeast(0)
+                    box.addView(
+                        segmented(names, cur) {
+                            fps = fpsOptions[it]
+                            fpsHint?.text = hintFor(fps)
+                        },
+                        LinearLayout.LayoutParams(MATCH, WRAP)
+                    )
+                    addView(box)
+                }
+                val fh = label(hintFor(fps), 12f, Pal.muted)
+                fh.setPadding(dp(16), 0, dp(16), dp(16))
+                fpsHint = fh
+                addView(fh, lp(MATCH, WRAP, top = dp(-8)))
+            }
+
             sectionLabel("Sonido")
             group {
                 val fmtBox = LinearLayout(context)
@@ -209,6 +252,7 @@ class EditorActivity : Activity() {
         val s = startMs
         val e = endMs
         val cv = cover
+        val fp = fps
         val ext: String? = if (soundOn) (if (soundFmt == 0) "opus" else "m4a") else null
         val pr = progressSheet("Creando sticker") {
             cancel = true
@@ -218,7 +262,7 @@ class EditorActivity : Activity() {
         progressTv = pr.second
         Thread {
             try {
-                val r = Maker.make(this, u, s, e, ext, cv, { cancel }) { msg ->
+                val r = Maker.make(this, u, s, e, ext, cv, fp, { cancel }) { msg ->
                     runOnUiThread { progressTv?.text = msg }
                 }
                 runOnUiThread {
